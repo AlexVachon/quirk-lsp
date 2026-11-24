@@ -1,0 +1,85 @@
+use test
+use fs
+use sys
+use process
+use lsp
+
+define test_encode_counts_bytes() -> void {
+    test.assert_eq(lsp.utf8_size("é→x"), 6)
+    wire := lsp.encode_message({"a": "é"})
+    test.assert_eq(wire, "Content-Length: 10\r\n\r\n{\"a\":\"é\"}")
+}
+
+define test_reader_whole_and_split() -> void {
+    r := lsp.Reader()
+    test.assert_eq(r.next(), null)
+    r.feed(lsp.encode_message({"id": 1}) + lsp.encode_message({"id": 2}))
+    test.assert_eq(r.next()["id"], 1)
+    test.assert_eq(r.next()["id"], 2)
+    test.assert_eq(r.next(), null)
+    // In pieces: mid-header, mid-body; another header line is ignored.
+    body := "{\"t\":\"é à ü\"}"
+    wire := "Content-Length: " + String(lsp.utf8_size(body)) + "\r\nContent-Type: x\r\n\r\n" + body
+    r.feed(wire.substring(0, 10))
+    test.assert_eq(r.next(), null)
+    r.feed(wire.substring(10, wire.length() - 3))
+    test.assert_eq(r.next(), null)
+    r.feed(wire.substring(wire.length() - 3, wire.length()))
+    test.assert_eq(r.next()["t"], "é à ü")
+}
+
+// The fake server (tests/fake_server.py), run with python3; skipped without it.
+define _server() -> lsp.Client {
+    try {
+        if process.run(["python3", "--version"]).code != 0 { return null }
+    } catch (e: Exception) {
+        return null                                    // (not installed)
+    }
+    here := fs.dirname(fs.absolute(String(sys.argv()[0])))
+    return lsp.Client(["python3", fs.join(here, "fake_server.py")])
+}
+
+// poll() until `done()` (at most 2 s).
+define _wait(c: lsp.Client, done: Callable) -> void {
+    tries := 0
+    while not done() and tries < 200 {
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+}
+
+define test_requests_get_their_answers() -> void {
+    c := _server()
+    if c == null { return }
+    got := {}
+    c.request("echo", {"n": 1}, fn(result, error) { got["a"] = result })
+    c.request("fail", {}, fn(result, error) { got["b"] = error })
+    c.request("echo", ["é"], fn(result, error) { got["c"] = result })
+    test.assert_true(c.waiting())
+    _wait(c, fn() { return not c.waiting() })
+    test.assert_false(c.waiting())
+    a: Map = got["a"]
+    test.assert_eq(a["n"], 1)
+    b: Map = got["b"]
+    test.assert_eq(b["code"], -32601)
+    test.assert_eq(got["c"], ["é"])
+    test.assert_true(c.log.contains("got echo"))
+    c.close()
+    test.assert_false(c.running())
+}
+
+define test_server_requests_are_answered() -> void {
+    c := _server()
+    if c == null { return }
+    notes := []
+    c.on_notification = fn(method, params) { notes.append([method, params]) }
+    c.notify("ask", {})
+    _wait(c, fn() { return notes.length() > 0 })
+    test.assert_eq(notes.length(), 1)
+    note: List = notes[0]
+    test.assert_eq(note[0], "got")
+    p: Map = note[1]
+    test.assert_eq(p["answer"], [null, null])
+    c.close()
+}

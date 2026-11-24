@@ -1,0 +1,115 @@
+// lsp: Client: a language server run as a process, talked to in JSON-RPC
+
+from typing.primitives.string use { String }
+from typing.collections.list use { List }
+from typing.collections.map use { Map }
+use process
+from .message use { encode_message, Reader }
+
+---
+A language server, started from its command (`["pyright-langserver",
+"--stdio"]`). `request` sends a call and gives `on_result(result, error)`
+its answer; `notify` sends a notification (no answer). Nothing is read
+until `poll()`: call it often (a UI timer); it hands each answer to its
+callback, each notification from the server to
+`on_notification(method, params)`, and answers the server's own requests.
+---
+struct Client {
+    command: List
+    log: String                  // what the server wrote to stderr
+    on_notification: Callable
+    _process: process.Process
+    _reader: Reader
+    _next_id: Int
+    _pending: Map                // String(id) -> on_result
+
+    define __init(self, command: List, cwd: String = "", on_notification: Callable = null) -> void {
+        self.command = command
+        self.log = ""
+        self.on_notification = on_notification
+        self._reader = Reader()
+        self._next_id = 1
+        self._pending = Map()
+        self._process = process.spawn(command, cwd=cwd)
+    }
+
+        --- Send a request; `on_result(result, error)` gets its answer (error: null, or {code, message}). Its id. ---
+    define request(self, method: String, params: Any, on_result: Callable) -> Int {
+        id := self._next_id
+        self._next_id = id + 1
+        self._pending[String(id)] = on_result
+        self._send({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        return id
+    }
+
+    --- Send a notification (no answer). ---
+    define notify(self, method: String, params: Any) -> void {
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+    }
+
+    --- True while requests wait for their answers. ---
+    define waiting(self) -> Bool {
+        return self._pending.length() > 0
+    }
+
+    --- True while the server runs. ---
+    define running(self) -> Bool {
+        return not self._process.done()
+    }
+
+    define _send(self, message: Map) -> void {
+        self._process.write(encode_message(message))
+    }
+
+        --- Read what the server sent and handle each message. How many there were. ---
+    define poll(self) -> Int {
+        self.log = self.log + self._process.read_err_now()
+        self._reader.feed(self._process.read_now())
+        n := 0
+        m := self._reader.next()
+        while m != null {
+            self._handle(m)
+            n = n + 1
+            m = self._reader.next()
+        }
+        return n
+    }
+
+    --- Stop the server. ---
+    define close(self) -> void {
+        if self.running() { self._process.kill() }
+        self._process.close()
+    }
+
+    define _handle(self, m: Map) -> void {
+        has_method := m.has("method")
+        if m.has("id") and not has_method {                     // an answer to one of ours
+            key := String(m["id"])
+            if not self._pending.has(key) { return }
+            on_result: Callable = self._pending[key]
+            self._pending.remove(key)
+            on_result(m.has("result") ? m["result"] : null, m.has("error") ? m["error"] : null)
+        } elif m.has("id") {                                    // a request from the server
+            self._send({"jsonrpc": "2.0", "id": m["id"], "result": _answer(String(m["method"]), m.has("params") ? m["params"] : null)})
+        } elif has_method and self.on_notification != null {    // a notification
+            self.on_notification(String(m["method"]), m.has("params") ? m["params"] : null)
+        }
+    }
+}
+
+---
+What the client answers a server's request: for `workspace/configuration`
+no settings (a null per item asked), else null (accepted).
+---
+define _answer(method: String, params: Any) -> Any {
+    if method == "workspace/configuration" and params != null {
+        p: Map = params
+        out := []
+        if p.has("items") {
+            items: List = p["items"]
+            for i in items { out.append(null) }
+        }
+        return out
+    }
+    return null
+}

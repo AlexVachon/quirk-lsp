@@ -1,0 +1,85 @@
+// lsp: the wire format: a JSON message after a Content-Length header
+
+from typing.primitives.string use { String }
+from typing.collections use { List, Map }
+
+use encoding.json
+use encoding.hex
+
+---
+The size of `text` in UTF-8 bytes (what Content-Length counts).
+---
+define utf8_size(text: String) -> Int {
+    return hex.encode(text).length() / 2
+}
+
+--- 
+The characters of `text` that hold its first `size` bytes (`text` holds
+at least that many, whole characters).
+---
+define _chars_in(text: String, size: Int) -> Int {
+    bytes := 0
+    k := 0
+
+    for c in text.codes() {
+        if bytes >= size { break }
+        
+        code: Int = c
+
+        if code < 128 { bytes = bytes + 1}
+        elif code < 2048 { bytes = bytes + 2}
+        elif code < 65536 { bytes = bytes + 3}
+        else { bytes = bytes + 4}
+
+        k = k + 1
+    }
+    return k
+}
+
+---
+A message as it goes on the wire: `Content-Length: N\r\n\r\n{json}`.
+---
+define encode_message(message: Map) -> String {
+    body := json.dumps(message)
+    return "Content-Length: " + String(utf8_size(body)) + "\r\n\r\n" + body
+}
+
+---
+Splits what a server sends into messages, whatever the pieces it arrives
+in. `feed(text)` each piece, then `next()` until null.
+---
+struct Reader {
+    _buffer: String
+
+    define __init(self) -> void {
+        self._buffer = ""
+    }
+
+    --- Add text read from the server. ---
+    define feed(self, text: String) -> void {
+        self._buffer = self._buffer + text
+    }
+
+    --- The next whole message (a Map), or null until more text arrives. ---
+        define next(self) -> Map {
+        head_end := self._buffer.find("\r\n\r\n")
+        if head_end < 0 { return null }
+        size := -1
+        for l in self._buffer.substring(0, head_end).split("\r\n") {
+            line: String = l
+            if line.lower().startswith("content-length:") { size = line.substring(15, line.length()).trim().to_int() }
+        }
+        start := head_end + 4
+        rest := self._buffer.substring(start, self._buffer.length())
+        if size < 0 {                                  // no length: skip the header
+            self._buffer = rest
+            return self.next()
+        }
+        if utf8_size(rest) < size { return null }      // the body isn't all here yet
+        k := _chars_in(rest, size)
+        body := rest.substring(0, k)
+        self._buffer = rest.substring(k, rest.length())
+        m: Map = json.loads(body)
+        return m
+    }
+}

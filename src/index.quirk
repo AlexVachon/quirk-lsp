@@ -1,0 +1,17 @@
+---
+A language server client (the Language Server Protocol): run a server,
+send requests and notifications, get answers and notifications back,
+without blocking (poll it from a UI timer).
+
+@example
+use lsp
+
+c := lsp.Client(["pyright-langserver", "--stdio"])
+c.request("initialize", {"processId": null, "rootUri": null, "capabilities": {}},
+          fn(result, error) { print(result) })
+// every tick:
+c.poll()
+---
+
+from .message use { encode_message, utf8_size, Reader }
+from .client use { Client }
