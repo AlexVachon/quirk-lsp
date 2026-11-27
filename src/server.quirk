@@ -22,7 +22,9 @@ struct ResponseError : RuntimeError {
 A language server's connection to its client. `on_request(method, params)`
 returns the result (null is one), or throws a `ResponseError`; any other
 exception answers -32603 with its message. `on_notification(method,
-params)` for the client's notifications (didOpen...). "shutdown" and
+params)` for the client's notifications (didOpen...). `on_idle()` once
+what has come is handled, before waiting for more (work an edit asked for:
+a burst of them is one check). "shutdown" and
 "exit" are handled here. `run()` reads until "exit" (or the end of
 stdin) and gives the exit code the protocol asks for: 0 after a shutdown,
 else 1. A method no one answers (`on_request` null): -32601.
@@ -30,6 +32,7 @@ else 1. A method no one answers (`on_request` null): -32601.
 struct Connection {
     on_request: Callable
     on_notification: Callable
+    on_idle: Callable
     shut_down: Bool
     _reader: Reader
     _in: io.File
@@ -39,6 +42,7 @@ struct Connection {
     define __init(self, on_request: Callable = null, on_notification: Callable = null) -> void {
         self.on_request = on_request
         self.on_notification = on_notification
+        self.on_idle = null
         self.shut_down = false
         self._reader = Reader()
         self._in = sys.stdin()
@@ -58,6 +62,13 @@ struct Connection {
             while m != null and not self._done {
                 self.handle(m)
                 m = self._reader.next()
+            }
+            if self.on_idle != null and not self._done {
+                try {
+                    self.on_idle()
+                } catch (e: Exception) {
+                    self.log("lsp: on_idle: " + e.message)
+                }
             }
         }
         return self.shut_down ? 0 : 1
