@@ -1,0 +1,21 @@
+// A Quirk language server for the tests (lsp.Connection): "echo" answers
+// its params, "fail" a ResponseError, "boom" a plain exception; the
+// notification "note" is told back as "noted" (with its params); an
+// unknown method: -32601.
+use sys
+use lsp
+
+define main() -> void {
+    conn := lsp.Connection()
+    conn.on_request = fn(method, params) {
+        m := String(method)
+        if m == "echo" { return params }
+        if m == "fail" { throw lsp.ResponseError(-32803, "can't do that") }
+        if m == "boom" { throw RuntimeError("it broke") }
+        throw lsp.ResponseError(-32601, "no such method: " + m)
+    }
+    conn.on_notification = fn(method, params) {
+        if String(method) == "note" { conn.notify("noted", params) }
+    }
+    sys.exit(conn.run())
+}

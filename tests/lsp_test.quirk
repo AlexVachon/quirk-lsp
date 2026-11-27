@@ -83,3 +83,54 @@ define test_server_requests_are_answered() -> void {
     test.assert_eq(p["answer"], [null, null])
     c.close()
 }
+// ───── 0.2.0: the server's side ─────
+// The Quirk server (tests/echo_server.qk) run by this Quirk; the client talks to it.
+define _quirk_server() -> lsp.Client {
+    here := fs.dirname(fs.absolute(String(sys.argv()[0])))
+    home := sys.env("QUIRK_HOME")
+    quirk := home != "" ? fs.join(fs.join(home, "bin"), "quirk") : "quirk"
+    return lsp.Client([quirk, "run", fs.join(here, "echo_server.qk")])
+}
+
+define _wait_long(c: lsp.Client, done: Callable) -> void {
+    tries := 0
+    while not done() and tries < 3000 {                  // (up to 30 s: the server compiles first)
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+}
+
+define test_a_quirk_server_answers() -> void {
+    noted := []
+    c := _quirk_server()
+    c.on_notification = fn(method, params) { noted.append([method, params]) }
+    got := {}
+    big := "é" * 30000                                       // (more than one read, a character split between two)
+    c.request("echo", {"n": 1, "text": big}, fn(result, error) { got["a"] = result })
+    c.request("fail", {}, fn(result, error) { got["b"] = error })
+    c.request("boom", {}, fn(result, error) { got["c"] = error })
+    c.request("nope", {}, fn(result, error) { got["d"] = error })
+    c.notify("note", {"x": 2})
+    _wait_long(c, fn() { return not c.waiting() and noted.length() > 0 })
+    a: Map = got["a"]
+    test.assert_eq(a["n"], 1)
+    test.assert_eq(a["text"], big)
+    b: Map = got["b"]
+    test.assert_eq(b["code"], -32803)
+    test.assert_eq(b["message"], "can't do that")
+    e: Map = got["c"]
+    test.assert_eq(e["code"], -32603)
+    test.assert_eq(e["message"], "it broke")
+    d: Map = got["d"]
+    test.assert_eq(d["code"], -32601)
+    test.assert_eq(noted, [["noted", {"x": 2}]])
+    // shutdown, exit: it ends with 0.
+    done := {}
+    c.request("shutdown", null, fn(result, error) { done["ok"] = error == null })
+    _wait_long(c, fn() { return done.has("ok") })
+    c.notify("exit", null)
+    _wait_long(c, fn() { return not c.running() })
+    test.assert_false(c.running())
+    c.close()
+}

@@ -1,0 +1,123 @@
+// lsp: the server's side — a program a client (an editor) runs, talking
+// over its stdin and stdout.
+use sys
+use io
+from .message use { encode_message, Reader }
+
+---
+An error to answer a request with: throw it from `on_request`. `code` is
+the protocol's (-32601 method not found, -32602 invalid params, -32803
+request failed...).
+---
+struct ResponseError : RuntimeError {
+    code: Int
+
+    define __init(self, code: Int, message: String) -> void {
+        super().__init(message)
+        self.code = code
+    }
+}
+
+---
+A language server's connection to its client. `on_request(method, params)`
+returns the result (null is one), or throws a `ResponseError`; any other
+exception answers -32603 with its message. `on_notification(method,
+params)` for the client's notifications (didOpen...). "shutdown" and
+"exit" are handled here. `run()` reads until "exit" (or the end of
+stdin) and gives the exit code the protocol asks for: 0 after a shutdown,
+else 1. A method no one answers (`on_request` null): -32601.
+---
+struct Connection {
+    on_request: Callable
+    on_notification: Callable
+    shut_down: Bool
+    _reader: Reader
+    _in: io.File
+    _out: io.File
+    _done: Bool
+
+    define __init(self, on_request: Callable = null, on_notification: Callable = null) -> void {
+        self.on_request = on_request
+        self.on_notification = on_notification
+        self.shut_down = false
+        self._reader = Reader()
+        self._in = sys.stdin()
+        self._out = sys.stdout()
+        self._done = false
+    }
+
+    --- Serve until the client says "exit"; the exit code. ---
+    define run(self) -> Int {
+        self._in.set_binary()
+        self._out.set_binary()
+        while not self._done {
+            got := self._in.read_some(65536)
+            if got == "" { break }                    // (the client went away)
+            self._reader.feed(got)
+            m := self._reader.next()
+            while m != null and not self._done {
+                self.handle(m)
+                m = self._reader.next()
+            }
+        }
+        return self.shut_down ? 0 : 1
+    }
+
+    --- One message from the client (`run` calls it; tests can too). ---
+    define handle(self, m: Map) -> void {
+        method := m.has("method") ? String(m["method"]) : ""
+        params := m.has("params") ? m["params"] : null
+        if not m.has("id") {
+            if method == "exit" {
+                self._done = true
+                return
+            }
+            if self.on_notification != null {
+                try {
+                    self.on_notification(method, params)
+                } catch (e: Exception) {
+                    self.log("lsp: " + method + ": " + e.message)
+                }
+            }
+            return
+        }
+        id := m["id"]
+        if method == "" { return }                    // (an answer to a request of ours: none are sent)
+        if method == "shutdown" {
+            self.shut_down = true
+            self._send({"jsonrpc": "2.0", "id": id, "result": null})
+            return
+        }
+        if self.on_request == null {
+            self._error(id, -32601, "no such method: " + method)
+            return
+        }
+        try {
+            result := self.on_request(method, params)
+            self._send({"jsonrpc": "2.0", "id": id, "result": result})
+        } catch (e: ResponseError) {
+            self._error(id, e.code, e.message)
+        } catch (e: Exception) {
+            self.log("lsp: " + method + ": " + e.message)
+            self._error(id, -32603, e.message)
+        }
+    }
+
+    --- Tell the client something (textDocument/publishDiagnostics...). ---
+    define notify(self, method: String, params: Any) -> void {
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+    }
+
+    --- A line for the client's log of the server (stderr, as servers do). ---
+    define log(self, text: String) -> void {
+        sys.stderr().write(text + "\n")
+    }
+
+    define _error(self, id: Any, code: Int, message: String) -> void {
+        self._send({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+    }
+
+    define _send(self, message: Map) -> void {
+        self._out.write(encode_message(message))
+    }
+}

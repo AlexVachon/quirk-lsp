@@ -1,8 +1,8 @@
 name          = "lsp"
-version       = "0.1.0"
-description   = "A Language Server Protocol client: run a language server, send requests and notifications, get answers and notifications back without blocking (poll it from a UI timer)."
+version       = "0.2.0"
+description   = "The Language Server Protocol: a client (run a language server, send requests and notifications, get answers back without blocking; poll it from a UI timer) and a server's Connection (answer a client over stdin / stdout)."
 license       = "MIT"
 repository    = "github.com/AlexVachon/quirk-lsp"
-quirk-version = ">=7.74.0"
+quirk-version = ">=7.80.0"
 
 [deps]
