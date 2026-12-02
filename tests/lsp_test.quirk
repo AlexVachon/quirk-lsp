@@ -29,14 +29,14 @@ define test_reader_whole_and_split() -> void {
 }
 
 // The fake server (tests/fake_server.py), run with python3; skipped without it.
-define _server() -> lsp.Client {
+define _server(env: Map = {}) -> lsp.Client {
     try {
         if process.run(["python3", "--version"]).code != 0 { return null }
     } catch (e: Exception) {
         return null                                    // (not installed)
     }
     here := fs.dirname(fs.absolute(String(sys.argv()[0])))
-    return lsp.Client(["python3", fs.join(here, "fake_server.py")])
+    return lsp.Client(["python3", fs.join(here, "fake_server.py")], env=env)
 }
 
 // poll() until `done()` (at most 2 s).
@@ -83,6 +83,48 @@ define test_server_requests_are_answered() -> void {
     test.assert_eq(p["answer"], [null, null])
     c.close()
 }
+// 0.3.0: a server's requests answered by on_request — later, once; an error too.
+define test_on_request_answers_later() -> void {
+    c := _server()
+    if c == null { return }
+    asked := []
+    c.on_request = fn(method, params, reply) { asked.append([method, reply]) }
+    notes := []
+    c.on_notification = fn(method, params) { notes.append(params) }
+    c.notify("ask", {})
+    _wait(c, fn() { return asked.length() > 0 })
+    test.assert_eq(asked.length(), 1)
+    first: List = asked[0]
+    test.assert_eq(first[0], "workspace/configuration")
+    test.assert_eq(notes.length(), 0)                     // not answered yet
+    reply: Callable = first[1]
+    reply(["a", "b"], null)
+    reply(["again"], null)                                // (once only)
+    _wait(c, fn() { return notes.length() > 0 })
+    test.assert_eq(notes.length(), 1)
+    p: Map = notes[0]
+    test.assert_eq(p["answer"], ["a", "b"])
+    // An error answered.
+    c.on_request = fn(method, params, reply) { reply(null, {"code": 1, "message": "nope"}) }
+    c.notify("ask", {})
+    _wait(c, fn() { return notes.length() > 1 })
+    q: Map = notes[1]
+    e: Map = q["error"]
+    test.assert_eq(e["message"], "nope")
+    c.close()
+}
+
+// 0.3.0: env added to the server's environment.
+define test_env_given_to_the_server() -> void {
+    c := _server(env={"LSP_TEST_VALUE": "seen"})
+    if c == null { return }
+    got := []
+    c.request("env", {"name": "LSP_TEST_VALUE"}, fn(result, error) { got.append(result) })
+    _wait(c, fn() { return got.length() > 0 })
+    test.assert_eq(got, ["seen"])
+    c.close()
+}
+
 // ───── 0.2.0: the server's side ─────
 // The Quirk server (tests/echo_server.qk) run by this Quirk; the client talks to it.
 define _quirk_server() -> lsp.Client {

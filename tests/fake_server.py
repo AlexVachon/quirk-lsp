@@ -1,7 +1,7 @@
 # A tiny language server for the tests: answers "echo" with its params,
 # "fail" with an error; on "ask" it asks the client for configuration and
 # reports the answer as a "got" notification.
-import json, sys
+import json, os, sys
 
 inp, out = sys.stdin.buffer, sys.stdout.buffer
 
@@ -24,5 +24,6 @@ while True:
     if method == "echo": send({"jsonrpc": "2.0", "id": m["id"], "result": m["params"]})
     elif method == "fail": send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "no"}})
     elif method == "ask": send({"jsonrpc": "2.0", "id": "s1", "method": "workspace/configuration", "params": {"items": [{}, {}]}})
-    elif "id" in m and method is None: send({"jsonrpc": "2.0", "method": "got", "params": {"answer": m["result"]}})
+    elif method == "env": send({"jsonrpc": "2.0", "id": m["id"], "result": os.environ.get(m["params"]["name"])})
+    elif "id" in m and method is None: send({"jsonrpc": "2.0", "method": "got", "params": {"answer": m.get("result"), "error": m.get("error")}})
     elif method == "exit": sys.exit(0)

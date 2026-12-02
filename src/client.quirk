@@ -18,19 +18,21 @@ struct Client {
     command: List
     log: String                  // what the server wrote to stderr
     on_notification: Callable
+    on_request: Callable         // on_request(method, params, reply): the server's own requests — reply(result, error) now or later (null: the defaults, _answer)
     _process: process.Process
     _reader: Reader
     _next_id: Int
     _pending: Map                // String(id) -> on_result
 
-    define __init(self, command: List, cwd: String = "", on_notification: Callable = null) -> void {
+    define __init(self, command: List, cwd: String = "", on_notification: Callable = null, env: Map = {}) -> void {
         self.command = command
         self.log = ""
         self.on_notification = on_notification
+        self.on_request = null
         self._reader = Reader()
         self._next_id = 1
         self._pending = Map()
-        self._process = process.spawn(command, cwd=cwd)
+        self._process = env.length() > 0 ? process.spawn(command, cwd=cwd, env=env) : process.spawn(command, cwd=cwd)
     }
 
         --- Send a request; `on_result(result, error)` gets its answer (error: null, or {code, message}). Its id. ---
@@ -90,7 +92,28 @@ struct Client {
             self._pending.remove(key)
             on_result(m.has("result") ? m["result"] : null, m.has("error") ? m["error"] : null)
         } elif m.has("id") {                                    // a request from the server
-            self._send({"jsonrpc": "2.0", "id": m["id"], "result": _answer(String(m["method"]), m.has("params") ? m["params"] : null)})
+            id := m["id"]
+            method := String(m["method"])
+            params := m.has("params") ? m["params"] : null
+            if self.on_request == null {
+                self._send({"jsonrpc": "2.0", "id": id, "result": _answer(method, params)})
+                return
+            }
+            answered := [false]
+            reply := fn(result, error) {
+                if Bool(answered[0]) or not self.running() { return }       // (once; a server gone: nobody to tell)
+                answered[0] = true
+                if error != null {
+                    self._send({"jsonrpc": "2.0", "id": id, "error": error})
+                } else {
+                    self._send({"jsonrpc": "2.0", "id": id, "result": result})
+                }
+            }
+            try {
+                self.on_request(method, params, reply)
+            } catch (e: Exception) {
+                reply(null, {"code": -32603, "message": e.message})
+            }
         } elif has_method and self.on_notification != null {    // a notification
             self.on_notification(String(m["method"]), m.has("params") ? m["params"] : null)
         }
