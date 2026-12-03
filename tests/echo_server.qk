@@ -1,7 +1,8 @@
 // A Quirk language server for the tests (lsp.Connection): "echo" answers
 // its params, "fail" a ResponseError, "boom" a plain exception; the
 // notification "note" is told back as "noted" (with its params); an
-// unknown method: -32601.
+// unknown method: -32601; "queued" the methods of the messages read
+// after it (Connection.queued()).
 use sys
 use lsp
 
@@ -10,6 +11,14 @@ define main() -> void {
     conn.on_request = fn(method, params) {
         m := String(method)
         if m == "echo" { return params }
+        if m == "queued" {
+            out := []
+            for x in conn.queued() {
+                q: Map = x
+                out.append(q.has("method") ? String(q["method"]) : "")
+            }
+            return out
+        }
         if m == "fail" { throw lsp.ResponseError(-32803, "can't do that") }
         if m == "boom" { throw RuntimeError("it broke") }
         throw lsp.ResponseError(-32601, "no such method: " + m)

@@ -143,6 +143,23 @@ define _wait_long(c: lsp.Client, done: Callable) -> void {
     }
 }
 
+// 0.4.0: what's been read and not handled yet — sent together, read
+// together (the server is still compiling when they come).
+define test_queued_messages() -> void {
+    c := _quirk_server()
+    got := {}
+    c.request("queued", {}, fn(result, error) { got["q"] = result })
+    c.notify("note", {"x": 1})
+    c.request("echo", {"n": 2}, fn(result, error) { got["e"] = result })
+    _wait_long(c, fn() { return not c.waiting() })
+    test.assert_eq(got["q"], ["note", "echo"])
+    done := {}
+    c.request("shutdown", null, fn(result, error) { done["ok"] = true })
+    _wait_long(c, fn() { return done.has("ok") })
+    c.notify("exit", null)
+    c.close()
+}
+
 define test_a_quirk_server_answers() -> void {
     noted := []
     c := _quirk_server()

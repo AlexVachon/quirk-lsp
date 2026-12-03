@@ -28,6 +28,9 @@ a burst of them is one check). "shutdown" and
 "exit" are handled here. `run()` reads until "exit" (or the end of
 stdin) and gives the exit code the protocol asks for: 0 after a shutdown,
 else 1. A method no one answers (`on_request` null): -32601.
+`queued()`: the messages already read that come after the one being
+handled — a request for a text that's since been changed (a didChange
+waiting) can be answered at once, empty, rather than worked out.
 ---
 struct Connection {
     on_request: Callable
@@ -38,6 +41,8 @@ struct Connection {
     _in: io.File
     _out: io.File
     _done: Bool
+    _batch: List             // the messages of the last read
+    _next: Int               // the first of them not handled yet
 
     define __init(self, on_request: Callable = null, on_notification: Callable = null) -> void {
         self.on_request = on_request
@@ -48,6 +53,19 @@ struct Connection {
         self._in = sys.stdin()
         self._out = sys.stdout()
         self._done = false
+        self._batch = []
+        self._next = 0
+    }
+
+    --- The messages read but not handled yet (after the one being handled), in order. ---
+    define queued(self) -> List {
+        out := []
+        i := self._next
+        while i < self._batch.length() {
+            out.append(self._batch[i])
+            i = i + 1
+        }
+        return out
     }
 
     --- Serve until the client says "exit"; the exit code. ---
@@ -58,11 +76,21 @@ struct Connection {
             got := self._in.read_some(65536)
             if got == "" { break }                    // (the client went away)
             self._reader.feed(got)
+            // (all that's come read first: queued() shows what follows)
+            self._batch = []
             m := self._reader.next()
-            while m != null and not self._done {
-                self.handle(m)
+            while m != null {
+                self._batch.append(m)
                 m = self._reader.next()
             }
+            self._next = 0
+            while self._next < self._batch.length() and not self._done {
+                one: Map = self._batch[self._next]
+                self._next = self._next + 1
+                self.handle(one)
+            }
+            self._batch = []
+            self._next = 0
             if self.on_idle != null and not self._done {
                 try {
                     self.on_idle()
