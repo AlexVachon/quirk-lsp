@@ -13,6 +13,9 @@ its answer; `notify` sends a notification (no answer). Nothing is read
 until `poll()`: call it often (a UI timer); it hands each answer to its
 callback, each notification from the server to
 `on_notification(method, params)`, and answers the server's own requests.
+Nothing waits on the server either: what its stdin doesn't take now (it's
+busy, not reading) is kept and sent by the next `poll()`s, in order —
+`sending()` is true meanwhile.
 ---
 struct Client {
     command: List
@@ -23,6 +26,8 @@ struct Client {
     _reader: Reader
     _next_id: Int
     _pending: Map                // String(id) -> on_result
+    _queue: List                 // [key, text]: messages not started yet, in order (key: `notify`'s replaces, or "")
+    _head: String                // what's left of the message being sent
 
     define __init(self, command: List, cwd: String = "", on_notification: Callable = null, env: Map = {}) -> void {
         self.command = command
@@ -32,6 +37,8 @@ struct Client {
         self._reader = Reader()
         self._next_id = 1
         self._pending = Map()
+        self._queue = []
+        self._head = ""
         self._process = env.length() > 0 ? process.spawn(command, cwd=cwd, env=env) : process.spawn(command, cwd=cwd)
     }
 
@@ -44,9 +51,19 @@ struct Client {
         return id
     }
 
-    --- Send a notification (no answer). ---
-    define notify(self, method: String, params: Any) -> void {
-        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+    ---
+    Send a notification (no answer). `replaces`: a key — a notification
+    with the same key still waiting to go (the server busy) is replaced by
+    this one, in its place: a document's whole text sent again
+    (`textDocument/didChange` with full sync) before the last one went.
+    ---
+    define notify(self, method: String, params: Any, replaces: String = "") -> void {
+        self._send({"jsonrpc": "2.0", "method": method, "params": params}, key=replaces)
+    }
+
+    --- True while messages wait to go (the server isn't reading): `poll()` sends them. ---
+    define sending(self) -> Bool {
+        return self._head != "" or self._queue.length() > 0
     }
 
     --- True while requests wait for their answers. ---
@@ -59,12 +76,38 @@ struct Client {
         return not self._process.done()
     }
 
-    define _send(self, message: Map) -> void {
-        self._process.write(encode_message(message))
+    define _send(self, message: Map, key: String = "") -> void {
+        text := encode_message(message)
+        if key != "" {
+            for x in self._queue {
+                q: List = x
+                if String(q[0]) == key {
+                    q[1] = text
+                    return
+                }
+            }
+        }
+        self._queue.append([key, text])
+        self._flush()
+    }
+
+    // What the server's stdin takes now, without waiting; the rest stays.
+    define _flush(self) -> void {
+        while true {
+            if self._head == "" {
+                if self._queue.length() == 0 { return }
+                first: List = self._queue[0]
+                self._queue.remove_at(0)
+                self._head = String(first[1])
+            }
+            self._head = self._process.write_now(self._head)
+            if self._head != "" { return }
+        }
     }
 
         --- Read what the server sent and handle each message. How many there were. ---
     define poll(self) -> Int {
+        if self.sending() and self.running() { self._flush() }
         self.log = self.log + self._process.read_err_now()
         self._reader.feed(self._process.read_now())
         n := 0
@@ -79,6 +122,8 @@ struct Client {
 
     --- Stop the server. ---
     define close(self) -> void {
+        self._queue = []
+        self._head = ""
         if self.running() { self._process.kill() }
         self._process.close()
     }

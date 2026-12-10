@@ -3,6 +3,7 @@ use fs
 use sys
 use process
 use lsp
+use time
 
 define test_encode_counts_bytes() -> void {
     test.assert_eq(lsp.utf8_size("é→x"), 6)
@@ -191,5 +192,34 @@ define test_a_quirk_server_answers() -> void {
     c.notify("exit", null)
     _wait_long(c, fn() { return not c.running() })
     test.assert_false(c.running())
+    c.close()
+}
+
+// A busy server (not reading): notify returns at once, what's waiting goes
+// on the next polls — a document's text sent again replaces the one not sent.
+define test_a_busy_server_never_blocks() -> void {
+    c := _server(env={"FAKE_BUSY_MS": "1500"})
+    if c == null { return }
+    big := "x" * 200000                                  // (more than its pipe holds)
+    t0 := time.now_ms()
+    v := 1
+    while v <= 6 {
+        c.notify("doc", {"v": v, "text": big}, replaces="doc a")
+        v = v + 1
+    }
+    c.notify("doc", {"v": 100, "text": "other"}, replaces="doc b")
+    test.assert_true(time.now_ms() - t0 < 1000)
+    test.assert_true(c.sending())
+    got := {}
+    c.request("seen", {}, fn(result, error) { got["seen"] = result })
+    tries := 0
+    while not got.has("seen") and tries < 1000 {
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+    test.assert_false(c.sending())
+    // (the first went at once, in part; the others waited: only the last of them is sent)
+    test.assert_eq(got["seen"], [1, 6, 100])
     c.close()
 }
