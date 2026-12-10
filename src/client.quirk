@@ -15,7 +15,8 @@ callback, each notification from the server to
 `on_notification(method, params)`, and answers the server's own requests.
 Nothing waits on the server either: what its stdin doesn't take now (it's
 busy, not reading) is kept and sent by the next `poll()`s, in order —
-`sending()` is true meanwhile.
+`sending()` is true meanwhile. A server that's gone: what's sent is
+dropped (said in `log`), never thrown.
 ---
 struct Client {
     command: List
@@ -92,6 +93,8 @@ struct Client {
     }
 
     // What the server's stdin takes now, without waiting; the rest stays.
+    // (A server gone — its stdin closed: what was to go is dropped, said in
+    // the log; `running()` tells. Never thrown at whoever sent it.)
     define _flush(self) -> void {
         while true {
             if self._head == "" {
@@ -100,7 +103,14 @@ struct Client {
                 self._queue.remove_at(0)
                 self._head = String(first[1])
             }
-            self._head = self._process.write_now(self._head)
+            try {
+                self._head = self._process.write_now(self._head)
+            } catch (e: Exception) {
+                self.log = self.log + "lsp: " + e.message + "\n"
+                self._queue = []
+                self._head = ""
+                return
+            }
             if self._head != "" { return }
         }
     }

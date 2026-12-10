@@ -223,3 +223,25 @@ define test_a_busy_server_never_blocks() -> void {
     test.assert_eq(got["seen"], [1, 6, 100])
     c.close()
 }
+
+// A server gone: sending to it is dropped (said in the log), not thrown.
+define test_a_server_gone_never_throws() -> void {
+    c := _server()
+    if c == null { return }
+    c.notify("exit", null)
+    tries := 0
+    while c.running() and tries < 500 {
+        sleep(10)
+        tries = tries + 1
+    }
+    test.assert_false(c.running())
+    i := 0
+    while i < 5 {
+        c.notify("doc", {"v": i, "text": "x" * 200000})
+        c.poll()
+        i = i + 1
+    }
+    test.assert_false(c.sending())
+    test.assert_true(c.log.contains("lsp: "))
+    c.close()
+}
